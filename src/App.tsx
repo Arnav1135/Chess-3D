@@ -85,10 +85,10 @@ export default function App() {
         setMoveHistory(prev => [...prev, moveRec]);
 
         if (moveRec.captured) {
-          const capColor = moveRec.color === 'w' ? 'w' : 'b';
+          const victimColor = moveRec.color === 'w' ? 'b' : 'w';
           setCapturedPieces(prev => ({
             ...prev,
-            [capColor]: [...prev[capColor], moveRec.captured!],
+            [victimColor]: [...prev[victimColor], moveRec.captured!],
           }));
         }
 
@@ -174,7 +174,7 @@ export default function App() {
   useEffect(() => {
     if (!sceneRef.current) return;
     sceneRef.current.setGameMode(gameMode, userColor);
-  }, [gameMode, userColor, turn]);
+  }, [gameMode, userColor]);
 
   // AI Move Loop Trigger
   useEffect(() => {
@@ -362,6 +362,9 @@ export default function App() {
 
     if (sceneRef.current) {
       sceneRef.current.syncPiecesFromEngine();
+      if (gameMode === 'pvp') {
+        sceneRef.current.flipBoard(chess.turn());
+      }
     }
 
     updateGameStateFromEngine();

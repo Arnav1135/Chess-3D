@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import gsap from 'gsap';
-import { CameraPreset, PieceColor } from '../types';
+import { CameraPreset, GameMode, PieceColor } from '../types';
 
 /**
  * Camera Constraint Constants - Prevent extreme low/high angles, disorientation, and piece occlusion.
@@ -15,7 +15,7 @@ export const CAMERA_MAX_POLAR = 1.25;
 
 // 3. Distance bounds
 export const CAMERA_MIN_DIST = 6.0;
-export const CAMERA_MAX_DIST = 18.0;
+export const CAMERA_MAX_DIST = 22.0;
 
 /**
  * CameraController & Anti-Occlusion System
@@ -32,7 +32,7 @@ export class CameraController {
   private lastInteractionTime: number = Date.now();
   private isUserInteracting: boolean = false;
   private isTweening: boolean = false;
-  private activeTween: gsap.core.Tween | null = null;
+  private activeTween: gsap.core.Tween | gsap.core.Timeline | null = null;
   private currentPreset: CameraPreset = 'standard';
 
   constructor(camera: THREE.PerspectiveCamera, controls: OrbitControls, container: HTMLElement) {
@@ -92,9 +92,6 @@ export class CameraController {
   // Update active orientation color ('w' vs 'b') for spherical clamping
   public updateAzimuthConstraints(color: PieceColor = this.currentOrientationColor) {
     this.currentOrientationColor = color;
-    // Keep OrbitControls azimuth bounds unconstrained on the control object itself
-    // so OrbitControls internal calculations never lock or wrap invalidly,
-    // while clampCameraToBounds enforces hard azimuth bounds in spherical coordinates every frame.
     this.controls.minAzimuthAngle = -Infinity;
     this.controls.maxAzimuthAngle = Infinity;
   }
@@ -103,15 +100,18 @@ export class CameraController {
   private clampCameraToBounds() {
     const target = this.controls.target;
     const relPos = this.camera.position.clone().sub(target);
+    if (relPos.lengthSq() < 0.001) {
+      relPos.set(0, 6, 10);
+    }
     const spherical = new THREE.Spherical().setFromVector3(relPos);
 
-    // 1. Clamp Polar Pitch Angle (40° - 55° standard, range 11.5° - 71.6°)
-    spherical.phi = THREE.MathUtils.clamp(spherical.phi, CAMERA_MIN_POLAR, CAMERA_MAX_POLAR);
+    if (isNaN(spherical.phi) || isNaN(spherical.theta) || isNaN(spherical.radius)) {
+      spherical.set(12, Math.PI / 4, 0);
+    }
 
-    // 2. Clamp Zoom Distance
+    spherical.phi = THREE.MathUtils.clamp(spherical.phi, CAMERA_MIN_POLAR, CAMERA_MAX_POLAR);
     spherical.radius = THREE.MathUtils.clamp(spherical.radius, CAMERA_MIN_DIST, CAMERA_MAX_DIST);
 
-    // Apply clamped spherical coordinates back to camera position
     const clampedRelPos = new THREE.Vector3().setFromSpherical(spherical);
     this.camera.position.copy(clampedRelPos.add(target));
   }
@@ -142,7 +142,7 @@ export class CameraController {
         break;
       case 'overhead':
       case 'top':
-        phi = 0.28; // ~16° from top-down overhead
+        phi = 0.35; // ~20° top-down angle
         radius = 13.0;
         deltaTheta = 0;
         break;
@@ -163,8 +163,8 @@ export class CameraController {
     if (isPortrait) {
       const width = this.container.clientWidth || 800;
       const height = this.container.clientHeight || 600;
-      const aspect = width / height;
-      const mult = Math.min(1.45, Math.max(1.0, 1.0 / (aspect * 0.85)));
+      const aspect = height > 0 ? width / height : 1.0;
+      const mult = Math.min(1.2, Math.max(1.0, 1.0 / (aspect * 0.95)));
       radius *= mult;
     }
 
@@ -179,17 +179,21 @@ export class CameraController {
   public updateResponsiveFraming() {
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
-    const aspect = width / height;
+    if (!width || !height) return;
 
+    const aspect = width / height;
     this.camera.aspect = aspect;
 
     if (aspect < 1.0) {
-      // Portrait mode (mobile): adjust FOV dynamically so 10-unit board width fits horizontal field of view
-      this.camera.fov = 45 / Math.min(1.0, aspect * 0.9);
-      this.controls.target.set(0, -0.3, 0);
+      // Portrait mode (mobile): calculate vertical FOV to maintain a consistent horizontal FOV (~48deg)
+      const targetHorizontalFovRad = THREE.MathUtils.degToRad(48);
+      const fovVertRad = 2 * Math.atan(Math.tan(targetHorizontalFovRad / 2) / aspect);
+      // Clamp FOV between 45 and 82 degrees to avoid extreme perspective fish-eye distortion
+      this.camera.fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(fovVertRad), 45, 82);
+      this.controls.target.set(0, -0.15, 0);
     } else {
-      // Landscape mode (desktop / tablet): standard 45deg FOV
-      this.camera.fov = 45;
+      // Landscape mode (desktop / tablet): AAA standard 40deg FOV
+      this.camera.fov = 40;
       this.controls.target.set(0, 0, 0);
     }
 
@@ -197,7 +201,7 @@ export class CameraController {
     this.controls.update();
   }
 
-  // Set standard Camera Presets with GSAP tween
+  // Set standard Camera Presets with GSAP timeline spherical interpolation
   public setPreset(preset: CameraPreset, isPortrait: boolean = false) {
     this.currentPreset = preset;
     if (preset === 'white') this.currentOrientationColor = 'w';
@@ -206,122 +210,418 @@ export class CameraController {
     this.updateAzimuthConstraints();
 
     const targetPos = this.getPresetPosition(preset, this.currentOrientationColor, isPortrait);
+    const targetRelPos = targetPos.clone().sub(this.controls.target);
+    const targetSph = new THREE.Spherical().setFromVector3(targetRelPos);
+
+    const currentRelPos = this.camera.position.clone().sub(this.controls.target);
+    const currentSph = new THREE.Spherical().setFromVector3(currentRelPos);
+
+    let deltaTheta = targetSph.theta - currentSph.theta;
+    while (deltaTheta > Math.PI) deltaTheta -= Math.PI * 2;
+    while (deltaTheta < -Math.PI) deltaTheta += Math.PI * 2;
+    const finalTheta = currentSph.theta + deltaTheta;
 
     if (this.activeTween) this.activeTween.kill();
     this.isTweening = true;
 
-    this.activeTween = gsap.to(this.camera.position, {
-      x: targetPos.x,
-      y: targetPos.y,
-      z: targetPos.z,
-      duration: 0.9,
-      ease: 'power2.inOut',
+    const animState = {
+      radius: currentSph.radius,
+      phi: currentSph.phi,
+      theta: currentSph.theta,
+    };
+
+    const tl = gsap.timeline({
       onUpdate: () => {
+        const sph = new THREE.Spherical(animState.radius, animState.phi, animState.theta);
+        if (isNaN(sph.radius) || isNaN(sph.phi) || isNaN(sph.theta)) return;
+        const pos = new THREE.Vector3().setFromSpherical(sph).add(this.controls.target);
+        this.camera.position.copy(pos);
+        this.camera.lookAt(this.controls.target);
         this.controls.update();
       },
       onComplete: () => {
         this.isTweening = false;
         this.activeTween = null;
+        this.controls.update();
         this.lastInteractionTime = Date.now();
       },
     });
+
+    tl.to(animState, {
+      radius: targetSph.radius,
+      phi: targetSph.phi,
+      theta: finalTheta,
+      duration: 0.85,
+      ease: 'power2.inOut',
+    });
+
+    this.activeTween = tl;
   }
 
-  // Flips board perspective 180 degrees for active player turn
-  public flipBoardToColor(color: PieceColor) {
+  // Refactored Game Mode transition camera sequence using GSAP Timeline
+  public animateGameModeSequence(
+    mode: GameMode,
+    userColor: PieceColor = 'w',
+    activeTurn: PieceColor = 'w'
+  ) {
+    const isPortrait = this.container.clientWidth / (this.container.clientHeight || 1) < 1.0;
+    const targetColor = mode === 'pvp' ? activeTurn : userColor;
+
+    this.currentOrientationColor = targetColor;
+    this.updateAzimuthConstraints();
+
+    const targetPos = this.getPresetPosition('standard', targetColor, isPortrait);
+    const targetRelPos = targetPos.clone().sub(this.controls.target);
+    const targetSph = new THREE.Spherical().setFromVector3(targetRelPos);
+
+    const currentRelPos = this.camera.position.clone().sub(this.controls.target);
+    const currentSph = new THREE.Spherical().setFromVector3(currentRelPos);
+
+    let deltaTheta = targetSph.theta - currentSph.theta;
+    while (deltaTheta > Math.PI) deltaTheta -= Math.PI * 2;
+    while (deltaTheta < -Math.PI) deltaTheta += Math.PI * 2;
+    if (Math.abs(Math.abs(deltaTheta) - Math.PI) < 0.02) {
+      deltaTheta = Math.PI;
+    }
+    const finalTheta = currentSph.theta + deltaTheta;
+
+    if (this.activeTween) this.activeTween.kill();
+    this.isTweening = true;
+
+    const animState = {
+      radius: currentSph.radius,
+      phi: currentSph.phi,
+      theta: currentSph.theta,
+    };
+
+    const tl = gsap.timeline({
+      onUpdate: () => {
+        const sph = new THREE.Spherical(animState.radius, animState.phi, animState.theta);
+        if (isNaN(sph.radius) || isNaN(sph.phi) || isNaN(sph.theta)) return;
+        const pos = new THREE.Vector3().setFromSpherical(sph).add(this.controls.target);
+        this.camera.position.copy(pos);
+        this.camera.lookAt(this.controls.target);
+        this.controls.update();
+      },
+      onComplete: () => {
+        this.isTweening = false;
+        this.activeTween = null;
+        this.controls.update();
+        this.lastInteractionTime = Date.now();
+      },
+    });
+
+    tl.to(animState, {
+      radius: targetSph.radius,
+      phi: targetSph.phi,
+      theta: finalTheta,
+      duration: 0.8,
+      ease: 'power2.inOut',
+    });
+
+    this.activeTween = tl;
+  }
+
+  // Flips board perspective 180 degrees for active player turn using GSAP timeline spherical interpolation
+  public flipBoardToColor(color: PieceColor, duration: number = 0.9) {
     this.currentOrientationColor = color;
 
     this.updateAzimuthConstraints();
 
-    const isPortrait = this.container.clientWidth / this.container.clientHeight < 1.0;
+    const isPortrait = this.container.clientWidth / (this.container.clientHeight || 1) < 1.0;
     const targetPos = this.getPresetPosition(this.currentPreset, color, isPortrait);
+
+    // Compute target-relative spherical coordinates relative to board's center target
+    const targetRelPos = targetPos.clone().sub(this.controls.target);
+    const targetSph = new THREE.Spherical().setFromVector3(targetRelPos);
+
+    // Compute current camera position spherical coordinates
+    const currentRelPos = this.camera.position.clone().sub(this.controls.target);
+    const currentSph = new THREE.Spherical().setFromVector3(currentRelPos);
+
+    // Calculate shortest angular arc delta for theta rotation around board center
+    let deltaTheta = targetSph.theta - currentSph.theta;
+    while (deltaTheta > Math.PI) deltaTheta -= Math.PI * 2;
+    while (deltaTheta < -Math.PI) deltaTheta += Math.PI * 2;
+    if (Math.abs(Math.abs(deltaTheta) - Math.PI) < 0.02) {
+      deltaTheta = Math.PI;
+    }
+    const finalTheta = currentSph.theta + deltaTheta;
 
     if (this.activeTween) this.activeTween.kill();
     this.isTweening = true;
 
-    this.activeTween = gsap.to(this.camera.position, {
-      x: targetPos.x,
-      y: targetPos.y,
-      z: targetPos.z,
-      duration: 1.0,
-      ease: 'power2.inOut',
+    const animState = {
+      radius: currentSph.radius,
+      phi: currentSph.phi,
+      theta: currentSph.theta,
+    };
+
+    // GSAP Timeline sequencing camera rotation and distance reset
+    const tl = gsap.timeline({
       onUpdate: () => {
+        const sph = new THREE.Spherical(animState.radius, animState.phi, animState.theta);
+        if (isNaN(sph.radius) || isNaN(sph.phi) || isNaN(sph.theta)) return;
+        const pos = new THREE.Vector3().setFromSpherical(sph).add(this.controls.target);
+        this.camera.position.copy(pos);
+        this.camera.lookAt(this.controls.target);
         this.controls.update();
       },
       onComplete: () => {
         this.isTweening = false;
         this.activeTween = null;
+        this.controls.update();
         this.lastInteractionTime = Date.now();
       },
     });
+
+    tl.to(animState, {
+      radius: targetSph.radius,
+      phi: targetSph.phi,
+      theta: finalTheta,
+      duration: duration,
+      ease: 'power2.inOut',
+    });
+
+    this.activeTween = tl;
   }
 
-  // Auto-recenter camera to Standard View preset position
+  // Auto-recenter camera to Standard View preset position using spherical arc
   public recenterToStandardPreset(animated: boolean = true) {
-    const isPortrait = this.container.clientWidth / this.container.clientHeight < 1.0;
+    const isPortrait = this.container.clientWidth / (this.container.clientHeight || 1) < 1.0;
     const targetPos = this.getPresetPosition('standard', this.currentOrientationColor, isPortrait);
 
     if (this.camera.position.distanceTo(targetPos) < 0.15) return;
 
-    if (this.activeTween) this.activeTween.kill();
+    const targetRelPos = targetPos.clone().sub(this.controls.target);
+    const targetSph = new THREE.Spherical().setFromVector3(targetRelPos);
 
-    if (animated) {
-      this.isTweening = true;
-      this.activeTween = gsap.to(this.camera.position, {
-        x: targetPos.x,
-        y: targetPos.y,
-        z: targetPos.z,
-        duration: 0.8,
-        ease: 'power2.out',
-        onUpdate: () => this.controls.update(),
-        onComplete: () => {
-          this.isTweening = false;
-          this.activeTween = null;
-          this.lastInteractionTime = Date.now();
-        },
-      });
-    } else {
-      this.isTweening = true;
-      this.activeTween = gsap.to(this.camera.position, {
-        x: targetPos.x,
-        y: targetPos.y,
-        z: targetPos.z,
-        duration: 1.2,
-        ease: 'power2.inOut',
-        onUpdate: () => this.controls.update(),
-        onComplete: () => {
-          this.isTweening = false;
-          this.activeTween = null;
-          this.lastInteractionTime = Date.now();
-        },
-      });
-    }
+    const currentRelPos = this.camera.position.clone().sub(this.controls.target);
+    const currentSph = new THREE.Spherical().setFromVector3(currentRelPos);
+
+    let deltaTheta = targetSph.theta - currentSph.theta;
+    while (deltaTheta > Math.PI) deltaTheta -= Math.PI * 2;
+    while (deltaTheta < -Math.PI) deltaTheta += Math.PI * 2;
+    const finalTheta = currentSph.theta + deltaTheta;
+
+    if (this.activeTween) this.activeTween.kill();
+    this.isTweening = true;
+
+    const animState = {
+      radius: currentSph.radius,
+      phi: currentSph.phi,
+      theta: currentSph.theta,
+    };
+
+    const tl = gsap.timeline({
+      onUpdate: () => {
+        const sph = new THREE.Spherical(animState.radius, animState.phi, animState.theta);
+        if (isNaN(sph.radius) || isNaN(sph.phi) || isNaN(sph.theta)) return;
+        const pos = new THREE.Vector3().setFromSpherical(sph).add(this.controls.target);
+        this.camera.position.copy(pos);
+        this.camera.lookAt(this.controls.target);
+        this.controls.update();
+      },
+      onComplete: () => {
+        this.isTweening = false;
+        this.activeTween = null;
+        this.controls.update();
+        this.lastInteractionTime = Date.now();
+      },
+    });
+
+    tl.to(animState, {
+      radius: targetSph.radius,
+      phi: targetSph.phi,
+      theta: finalTheta,
+      duration: animated ? 0.75 : 0.01,
+      ease: 'power2.out',
+    });
+
+    this.activeTween = tl;
   }
 
   // Rotate camera incrementally by angle radians (e.g. 45° left or right)
   public rotateByAngle(angleDeltaRadians: number) {
     const target = this.controls.target;
     const relPos = this.camera.position.clone().sub(target);
-    const spherical = new THREE.Spherical().setFromVector3(relPos);
-    spherical.theta += angleDeltaRadians;
-
-    const targetPos = new THREE.Vector3().setFromSpherical(spherical).add(target);
+    const currentSph = new THREE.Spherical().setFromVector3(relPos);
+    const finalTheta = currentSph.theta + angleDeltaRadians;
 
     if (this.activeTween) this.activeTween.kill();
     this.isTweening = true;
-    this.activeTween = gsap.to(this.camera.position, {
-      x: targetPos.x,
-      y: targetPos.y,
-      z: targetPos.z,
-      duration: 0.5,
-      ease: 'power2.out',
-      onUpdate: () => this.controls.update(),
+
+    const animState = {
+      radius: currentSph.radius,
+      phi: currentSph.phi,
+      theta: currentSph.theta,
+    };
+
+    const tl = gsap.timeline({
+      onUpdate: () => {
+        const sph = new THREE.Spherical(animState.radius, animState.phi, animState.theta);
+        if (isNaN(sph.radius) || isNaN(sph.phi) || isNaN(sph.theta)) return;
+        const pos = new THREE.Vector3().setFromSpherical(sph).add(target);
+        this.camera.position.copy(pos);
+        this.camera.lookAt(target);
+        this.controls.update();
+      },
       onComplete: () => {
         this.isTweening = false;
         this.activeTween = null;
+        this.controls.update();
         this.lastInteractionTime = Date.now();
       },
     });
+
+    tl.to(animState, {
+      theta: finalTheta,
+      duration: 0.5,
+      ease: 'power2.out',
+    });
+
+    this.activeTween = tl;
+  }
+
+  public playIntroSweep() {
+    const isPortrait = this.container.clientWidth / (this.container.clientHeight || 1) < 1.0;
+    const targetPos = this.getPresetPosition('standard', this.currentOrientationColor, isPortrait);
+    const targetRelPos = targetPos.clone().sub(this.controls.target);
+    const targetSph = new THREE.Spherical().setFromVector3(targetRelPos);
+
+    const startSph = new THREE.Spherical(16.0, 1.1, targetSph.theta - Math.PI / 4);
+
+    if (this.activeTween) this.activeTween.kill();
+    this.isTweening = true;
+
+    const animState = {
+      radius: startSph.radius,
+      phi: startSph.phi,
+      theta: startSph.theta,
+    };
+
+    const pos = new THREE.Vector3().setFromSpherical(startSph).add(this.controls.target);
+    this.camera.position.copy(pos);
+    this.camera.lookAt(this.controls.target);
+    this.controls.update();
+
+    const tl = gsap.timeline({
+      onUpdate: () => {
+        const sph = new THREE.Spherical(animState.radius, animState.phi, animState.theta);
+        if (isNaN(sph.radius) || isNaN(sph.phi) || isNaN(sph.theta)) return;
+        const p = new THREE.Vector3().setFromSpherical(sph).add(this.controls.target);
+        this.camera.position.copy(p);
+        this.camera.lookAt(this.controls.target);
+        this.controls.update();
+      },
+      onComplete: () => {
+        this.isTweening = false;
+        this.activeTween = null;
+        this.controls.update();
+        this.lastInteractionTime = Date.now();
+      },
+    });
+
+    tl.to(animState, {
+      radius: targetSph.radius,
+      phi: targetSph.phi,
+      theta: targetSph.theta,
+      duration: 1.2,
+      ease: 'power2.out',
+    });
+
+    this.activeTween = tl;
+  }
+
+  // Check effect: Subtle camera zoom-in (8% closer) and quick smooth recovery
+  public animateCheckPulse() {
+    if (this.isTweening) return;
+
+    const currentRelPos = this.camera.position.clone().sub(this.controls.target);
+    const currentSph = new THREE.Spherical().setFromVector3(currentRelPos);
+
+    const zoomRadius = Math.max(CAMERA_MIN_DIST, currentSph.radius * 0.92);
+
+    const animState = {
+      radius: currentSph.radius,
+    };
+
+    if (this.activeTween) this.activeTween.kill();
+    this.isTweening = true;
+
+    const tl = gsap.timeline({
+      onUpdate: () => {
+        const sph = new THREE.Spherical(animState.radius, currentSph.phi, currentSph.theta);
+        if (isNaN(sph.radius)) return;
+        const p = new THREE.Vector3().setFromSpherical(sph).add(this.controls.target);
+        this.camera.position.copy(p);
+        this.camera.lookAt(this.controls.target);
+        this.controls.update();
+      },
+      onComplete: () => {
+        this.isTweening = false;
+        this.activeTween = null;
+        this.controls.update();
+      },
+    });
+
+    tl.to(animState, {
+      radius: zoomRadius,
+      duration: 0.35,
+      ease: 'power2.out',
+    }).to(animState, {
+      radius: currentSph.radius,
+      duration: 0.45,
+      ease: 'power2.inOut',
+    });
+
+    this.activeTween = tl;
+  }
+
+  // Checkmate / Victory effect: Dramatic slow orbit around the board
+  public animateVictoryView() {
+    const isPortrait = this.container.clientWidth / (this.container.clientHeight || 1) < 1.0;
+    const targetPos = new THREE.Vector3(0, 6.5, isPortrait ? 10.0 : 8.5);
+    const targetRelPos = targetPos.clone().sub(this.controls.target);
+    const targetSph = new THREE.Spherical().setFromVector3(targetRelPos);
+
+    const currentRelPos = this.camera.position.clone().sub(this.controls.target);
+    const currentSph = new THREE.Spherical().setFromVector3(currentRelPos);
+
+    if (this.activeTween) this.activeTween.kill();
+    this.isTweening = true;
+
+    const animState = {
+      radius: currentSph.radius,
+      phi: currentSph.phi,
+      theta: currentSph.theta,
+    };
+
+    const tl = gsap.timeline({
+      onUpdate: () => {
+        const sph = new THREE.Spherical(animState.radius, animState.phi, animState.theta);
+        if (isNaN(sph.radius) || isNaN(sph.phi) || isNaN(sph.theta)) return;
+        const p = new THREE.Vector3().setFromSpherical(sph).add(this.controls.target);
+        this.camera.position.copy(p);
+        this.camera.lookAt(this.controls.target);
+        this.controls.update();
+      },
+      onComplete: () => {
+        this.isTweening = false;
+        this.activeTween = null;
+        this.controls.update();
+      },
+    });
+
+    tl.to(animState, {
+      radius: targetSph.radius,
+      phi: targetSph.phi,
+      theta: currentSph.theta + Math.PI * 0.75, // Slow dramatic 135° orbit around board
+      duration: 3.2,
+      ease: 'power1.inOut',
+    });
+
+    this.activeTween = tl;
   }
 
   public rotateLeft() {
@@ -343,9 +643,11 @@ export class CameraController {
 
   // Frame update called from main render loop
   public update() {
-    this.controls.update();
+    if (this.isTweening) {
+      return;
+    }
 
-    // Continuously enforce polar angle & distance bounds
+    this.controls.update();
     this.clampCameraToBounds();
   }
 
@@ -354,7 +656,6 @@ export class CameraController {
     pieceMeshes: Map<string, THREE.Mesh>,
     targetPositions: THREE.Vector3[]
   ) {
-    // Restore previously faded pieces
     this.restoreFadedPieces();
 
     if (targetPositions.length === 0) return;
@@ -366,6 +667,7 @@ export class CameraController {
     targetPositions.forEach((destPos) => {
       const dir = destPos.clone().sub(camPos);
       const dist = dir.length();
+      if (dist <= 0.2) return;
       dir.normalize();
 
       raycaster.set(camPos, dir);
@@ -424,3 +726,4 @@ export class CameraController {
     this.fadedPieceMeshes = [];
   }
 }
+

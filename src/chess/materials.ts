@@ -23,61 +23,63 @@ export function createPieceMaterial(color: PieceColor, theme: MaterialTheme): TH
 
   if (theme === 'wood-bronze') {
     if (color === 'w') {
-      // White pieces: Polished Warm Sycamore / Brass Accent
+      // White pieces: Polished Warm Boxwood / Hand-Rubbed Satin Sheen
       return new THREE.MeshPhysicalMaterial({
-        color: 0xf3e5ab,
-        roughness: 0.18,
-        metalness: 0.08,
-        clearcoat: 0.5,
-        clearcoatRoughness: 0.1,
+        color: 0xf4e6c3,
+        roughness: 0.11,
+        metalness: 0.02,
+        clearcoat: 0.75,
+        clearcoatRoughness: 0.04,
         normalMap: normalMap,
-        normalScale: new THREE.Vector2(0.15, 0.15),
-        reflectivity: 0.8,
+        normalScale: new THREE.Vector2(0.04, 0.04),
+        reflectivity: 0.9,
+        sheen: 0.2,
+        sheenColor: new THREE.Color(0xfff5e6),
       });
     } else {
-      // Black pieces: Deep Dark Walnut / Weighted Bronze
+      // Black pieces: Ebonized Dark Walnut / Weighted Polish
       return new THREE.MeshPhysicalMaterial({
-        color: 0x221b18,
-        roughness: 0.22,
-        metalness: 0.35,
-        clearcoat: 0.4,
-        clearcoatRoughness: 0.15,
+        color: 0x1c1714,
+        roughness: 0.13,
+        metalness: 0.18,
+        clearcoat: 0.8,
+        clearcoatRoughness: 0.04,
         normalMap: normalMap,
-        normalScale: new THREE.Vector2(0.2, 0.2),
-        reflectivity: 0.9,
+        normalScale: new THREE.Vector2(0.05, 0.05),
+        reflectivity: 0.95,
       });
     }
   } else {
     // Marble & Onyx Theme
     if (color === 'w') {
-      // White Marble / Translucent Ivory (Subsurface Scattering)
+      // White Marble / Translucent Ivory (Mirror Polish)
       return new THREE.MeshPhysicalMaterial({
-        color: 0xfaf8f5,
-        roughness: 0.1,
-        metalness: 0.02,
-        transmission: 0.25, // SSS translucency
-        thickness: 0.6,
-        attenuationDistance: 1.2,
-        attenuationColor: new THREE.Color(0xfff6e6),
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.05,
+        color: 0xfbf9f5,
+        roughness: 0.05,
+        metalness: 0.01,
+        transmission: 0.2, // SSS translucency
+        thickness: 0.5,
+        attenuationDistance: 1.4,
+        attenuationColor: new THREE.Color(0xfff2e0),
+        clearcoat: 0.95,
+        clearcoatRoughness: 0.02,
         normalMap: normalMap,
-        normalScale: new THREE.Vector2(0.08, 0.08),
+        normalScale: new THREE.Vector2(0.03, 0.03),
       });
     } else {
-      // Black Obsidian Onyx
+      // Black Obsidian Onyx (High Gloss Polish)
       return new THREE.MeshPhysicalMaterial({
-        color: 0x0f1115,
-        roughness: 0.12,
-        metalness: 0.15,
-        transmission: 0.12,
+        color: 0x0c0e12,
+        roughness: 0.06,
+        metalness: 0.08,
+        transmission: 0.08,
         thickness: 0.8,
         attenuationDistance: 1.0,
         attenuationColor: new THREE.Color(0x3a2010),
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.05,
+        clearcoat: 0.98,
+        clearcoatRoughness: 0.02,
         normalMap: normalMap,
-        normalScale: new THREE.Vector2(0.1, 0.1),
+        normalScale: new THREE.Vector2(0.03, 0.03),
       });
     }
   }

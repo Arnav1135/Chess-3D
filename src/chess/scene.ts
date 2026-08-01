@@ -57,6 +57,11 @@ export class Chess3DScene {
   // Off-board captured piece trays
   private capturedTrayWhiteIndex = 0;
   private capturedTrayBlackIndex = 0;
+  private capturedMeshes: THREE.Mesh[] = [];
+
+  // Visual Debug Overlay for 3D Engine vs Scene Mesh status
+  private debugOverlayEl: HTMLDivElement | null = null;
+  private isDebugExpanded = false;
 
   constructor(
     container: HTMLElement,
@@ -135,7 +140,8 @@ export class Chess3DScene {
     this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
     this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
 
-    // 8. Initial Pieces Load & Cinematic Sweep
+    // 8. Debug Overlay Panel & Initial Pieces Load
+    this.initDebugOverlay();
     this.syncPiecesFromEngine();
     this.playCinematicSweepIntro();
 
@@ -190,24 +196,137 @@ export class Chess3DScene {
 
   // Play short 1.2s cinematic sweep on scene initialization
   private playCinematicSweepIntro() {
-    const startPos = new THREE.Vector3(-8, 13, 14);
-    const endPos = this.camera.position.clone();
+    this.cameraController.playIntroSweep();
+  }
 
-    this.camera.position.copy(startPos);
-    gsap.to(this.camera.position, {
-      x: endPos.x,
-      y: endPos.y,
-      z: endPos.z,
-      duration: 1.2,
-      ease: 'power2.out',
-      onUpdate: () => this.controls.update(),
-    });
+  // Create visual debug overlay displaying engine vs 3D scene mesh sync state
+  private initDebugOverlay() {
+    if (this.debugOverlayEl || !this.container) return;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'chess-3d-debug-overlay';
+    overlay.className =
+      'absolute top-[108px] right-2.5 sm:top-auto sm:bottom-3 sm:right-3 z-30 font-mono text-[10px] sm:text-[11px] bg-slate-900/90 text-slate-200 border border-slate-700/80 rounded-lg shadow-2xl backdrop-blur-md p-2 max-w-[220px] sm:max-w-[280px] pointer-events-auto transition-all duration-200 select-none';
+    overlay.innerHTML = `
+      <div class="flex items-center justify-between gap-2 border-b border-slate-700/80 pb-1.5 mb-1.5">
+        <div class="flex items-center gap-1.5 font-semibold text-slate-100">
+          <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          3D Scene Debug
+        </div>
+        <button id="debug-toggle-btn" class="text-xs text-slate-400 hover:text-white px-1 font-bold">[+]</button>
+      </div>
+      <div id="debug-content" class="space-y-1" style="display: none;">
+        <div class="flex justify-between">
+          <span class="text-slate-400">Sync State:</span>
+          <span id="debug-sync-status" class="font-bold text-emerald-400">SYNCED ✅</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-slate-400">Active Turn:</span>
+          <span id="debug-turn" class="font-semibold text-sky-400">White (w)</span>
+        </div>
+        <div class="flex justify-between">
+          <span class="text-slate-400">Pieces (Engine/3D):</span>
+          <span id="debug-counts" class="font-semibold text-slate-200">32 / 32</span>
+        </div>
+        <div class="pt-1.5 flex gap-1.5 mt-1 border-t border-slate-800">
+          <button id="debug-force-sync-btn" class="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] py-1 px-1.5 rounded border border-slate-700/80 text-center transition">Re-Sync</button>
+          <button id="debug-log-state-btn" class="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] py-1 px-1.5 rounded border border-slate-700/80 text-center transition">Log Board</button>
+        </div>
+      </div>
+    `;
+
+    this.container.appendChild(overlay);
+    this.debugOverlayEl = overlay;
+
+    const toggleBtn = overlay.querySelector('#debug-toggle-btn');
+    const contentEl = overlay.querySelector('#debug-content') as HTMLElement;
+    if (toggleBtn && contentEl) {
+      toggleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.isDebugExpanded = !this.isDebugExpanded;
+        contentEl.style.display = this.isDebugExpanded ? 'block' : 'none';
+        toggleBtn.textContent = this.isDebugExpanded ? '[-]' : '[+]';
+      });
+    }
+
+    const syncBtn = overlay.querySelector('#debug-force-sync-btn');
+    if (syncBtn) {
+      syncBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        console.log('[Chess3DScene Debug Overlay] Manual Re-Sync triggered.');
+        this.syncPiecesFromEngine();
+      });
+    }
+
+    const logBtn = overlay.querySelector('#debug-log-state-btn');
+    if (logBtn) {
+      logBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.logEngineVsMeshBoardState();
+      });
+    }
+
+    this.updateDebugOverlay();
+  }
+
+  public updateDebugOverlay() {
+    if (!this.debugOverlayEl) return;
+
+    const board = this.chess.board();
+    let enginePieceCount = 0;
+    let desyncCount = 0;
+
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const item = board[r][c];
+        const square = `${String.fromCharCode(97 + c)}${8 - r}`;
+        const pieceData = this.pieceDataMap.get(square);
+
+        if (item) {
+          enginePieceCount++;
+          if (!pieceData || pieceData.type !== item.type || pieceData.color !== item.color) {
+            desyncCount++;
+          }
+        } else if (pieceData) {
+          desyncCount++;
+        }
+      }
+    }
+
+    const isSynced = desyncCount === 0 && enginePieceCount === this.pieceDataMap.size;
+
+    const statusEl = this.debugOverlayEl.querySelector('#debug-sync-status');
+    if (statusEl) {
+      if (isSynced) {
+        statusEl.className = 'font-bold text-emerald-400';
+        statusEl.textContent = 'SYNCED ✅';
+      } else {
+        statusEl.className = 'font-bold text-amber-400 animate-pulse';
+        statusEl.textContent = `DESYNC (${desyncCount}) ⚠️`;
+      }
+    }
+
+    const turnEl = this.debugOverlayEl.querySelector('#debug-turn');
+    if (turnEl) {
+      const activeTurn = this.chess.turn();
+      turnEl.textContent = activeTurn === 'w' ? 'White (w)' : 'Black (b)';
+    }
+
+    const countsEl = this.debugOverlayEl.querySelector('#debug-counts');
+    if (countsEl) {
+      countsEl.textContent = `${enginePieceCount} / ${this.pieceDataMap.size}`;
+    }
   }
 
   // Synchronize 3D Pieces with current chess.js state
   public syncPiecesFromEngine() {
     this.isAnimating = false;
     this.clearSelection();
+
+    this.capturedMeshes.forEach(mesh => this.scene.remove(mesh));
+    this.capturedMeshes = [];
+    this.capturedTrayWhiteIndex = 0;
+    this.capturedTrayBlackIndex = 0;
 
     this.pieceMeshes.forEach(mesh => this.scene.remove(mesh));
     this.pieceMeshes.clear();
@@ -227,6 +346,7 @@ export class Chess3DScene {
     }
 
     this.updateCheckState();
+    this.updateDebugOverlay();
   }
 
   // Console log debug function in the loop iterating board squares to compare engine vs mesh positions
@@ -257,8 +377,10 @@ export class Chess3DScene {
     console.groupEnd();
   }
 
-  // Rigorous verification loop comparing internal chess.js board array with scene piece data map
-  public verifyEngineSync(): boolean {
+  // Explicit 'sync-check' diagnostic comparing engine board state with 3D scene piece list
+  public performSyncCheckDiagnostic(): boolean {
+    if (this.isAnimating) return true;
+
     const board = this.chess.board();
     let isSynced = true;
     let enginePieceCount = 0;
@@ -273,14 +395,14 @@ export class Chess3DScene {
           enginePieceCount++;
           if (!pieceData || pieceData.type !== item.type || pieceData.color !== item.color) {
             console.warn(
-              `[Chess3DScene Desync Log] Square ${square}: Engine has ${item.color}${item.type}, Mesh has ${pieceData ? pieceData.color + pieceData.type : 'none'}`
+              `[Chess3DScene Sync Diagnostic] Mismatch at ${square}: Engine=${item.color}_${item.type}, 3D Scene=${pieceData ? pieceData.color + '_' + pieceData.type : 'NONE'}`
             );
             isSynced = false;
           }
         } else {
           if (pieceData) {
             console.warn(
-              `[Chess3DScene Desync Log] Square ${square}: Engine is empty, but Mesh has ${pieceData.color}${pieceData.type}`
+              `[Chess3DScene Sync Diagnostic] Mismatch at ${square}: Engine=EMPTY, 3D Scene=${pieceData.color}_${pieceData.type}`
             );
             isSynced = false;
           }
@@ -290,17 +412,25 @@ export class Chess3DScene {
 
     if (isSynced && this.pieceDataMap.size !== enginePieceCount) {
       console.warn(
-        `[Chess3DScene Desync Log] Count mismatch: engineCount=${enginePieceCount}, pieceDataMap.size=${this.pieceDataMap.size}`
+        `[Chess3DScene Sync Diagnostic] Total count mismatch: Engine=${enginePieceCount}, 3D Scene=${this.pieceDataMap.size}`
       );
       isSynced = false;
     }
 
     if (!isSynced) {
-      console.warn('[Chess3DScene] Engine-Scene mismatch detected! Resynchronizing all 3D piece meshes.');
+      console.warn('[Chess3DScene Sync Diagnostic] Mismatch found! Clearing current 3D piece layer and re-rendering all pieces from engine state.');
       this.syncPiecesFromEngine();
+    } else {
+      console.log('[Chess3DScene Sync Diagnostic] ✅ Sync check passed. Engine and 3D scene piece list are in 100% sync.');
     }
 
+    this.updateDebugOverlay();
     return isSynced;
+  }
+
+  // Rigorous verification loop comparing internal chess.js board array with scene piece data map
+  public verifyEngineSync(): boolean {
+    return this.performSyncCheckDiagnostic();
   }
 
   private spawnPieceMesh(id: string, type: PieceType, color: PieceColor, square: string): THREE.Mesh {
@@ -372,10 +502,41 @@ export class Chess3DScene {
     const targetEl = event.target as HTMLElement;
     const targetTag = targetEl?.tagName || 'UNKNOWN';
     const targetId = targetEl?.id ? `#${targetEl.id}` : '';
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      this.mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      this.mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+      this.raycaster.setFromCamera(this.mouse, this.camera);
+      // Filter out non-interactive meshes (lights, environment, frame) upfront on pointerdown
+      const interactiveMeshes = this.getInteractiveMeshes();
+      const intersects = this.raycaster.intersectObjects(interactiveMeshes, true);
+      if (intersects.length > 0) {
+        console.log(
+          `[Chess3DScene Debug] PointerDown hit interactive object: ${intersects[0].object.type} at NDC: (${this.mouse.x.toFixed(3)}, ${this.mouse.y.toFixed(3)})`
+        );
+      }
+    }
+
     console.log(
       `[Chess3DScene Debug] PointerDown on target: ${targetTag}${targetId} at raw screen coords: (${event.clientX}, ${event.clientY})`
     );
   };
+
+  private getInteractiveMeshes(): THREE.Object3D[] {
+    const interactiveMeshes: THREE.Object3D[] = [];
+    this.pieceMeshes.forEach(mesh => {
+      if (mesh.visible && mesh.userData && mesh.userData.square) {
+        interactiveMeshes.push(mesh);
+      }
+    });
+    this.boardContainer.tiles.forEach(tile => {
+      if (tile.visible) {
+        interactiveMeshes.push(tile);
+      }
+    });
+    return interactiveMeshes;
+  }
 
   private onPointerUp = (event: PointerEvent) => {
     event.stopPropagation();
@@ -407,11 +568,9 @@ export class Chess3DScene {
 
     this.raycaster.setFromCamera(this.mouse, this.camera);
 
-    const meshesToTest: THREE.Object3D[] = [];
-    this.pieceMeshes.forEach(mesh => meshesToTest.push(mesh));
-    this.boardContainer.tiles.forEach(tile => meshesToTest.push(tile));
-
-    const intersects = this.raycaster.intersectObjects(meshesToTest, true);
+    // High performance raycasting: filter non-interactive meshes upfront (only test active board pieces and tiles)
+    const interactiveMeshes = this.getInteractiveMeshes();
+    const intersects = this.raycaster.intersectObjects(interactiveMeshes, true);
 
     if (intersects.length > 0) {
       const hitPoint = intersects[0].point;
@@ -499,15 +658,15 @@ export class Chess3DScene {
     }
   }
 
-  private clearSelection() {
-    if (this.selectedSquare) {
+  private clearSelection(skipMeshReset: boolean = false) {
+    if (this.selectedSquare && !skipMeshReset) {
       const pieceData = this.pieceDataMap.get(this.selectedSquare);
       if (pieceData) {
         const mesh = this.pieceMeshes.get(pieceData.id);
         if (mesh) {
           gsap.to(mesh.position, {
             y: 0,
-            duration: 0.2,
+            duration: 0.15,
             ease: 'power1.in',
           });
         }
@@ -646,25 +805,17 @@ export class Chess3DScene {
   public setGameMode(mode: GameMode, userColor: PieceColor = 'w') {
     this.currentGameMode = mode;
 
-    if (mode === 'ai') {
-      this.allowedPlayerColor = userColor;
-    } else if (mode === 'online') {
+    if (mode === 'ai' || mode === 'online') {
       this.allowedPlayerColor = userColor;
     } else {
       this.allowedPlayerColor = null;
     }
 
-    // Explicitly trigger a GSAP camera reset animation on mode switch to align camera position, target, and orientation
-    this.cameraController.resetCamera();
+    const activeTurn = this.chess.turn();
+    console.log(`[Chess3DScene] setGameMode('${mode}') -> GSAP timeline camera sequence (userColor: ${userColor}, activeTurn: ${activeTurn})`);
+    this.cameraController.animateGameModeSequence(mode, userColor, activeTurn);
 
-    // Camera angle setup per game mode requirement with GSAP camera flip animation
-    if (mode === 'pvp') {
-      // Pass & Play: face active player turn with 180-degree camera flip
-      this.cameraController.flipBoardToColor(this.chess.turn());
-    } else if (mode === 'ai' || mode === 'online') {
-      // User vs AI / Online: fixed camera facing player's side
-      this.cameraController.flipBoardToColor(userColor);
-    }
+    this.updateDebugOverlay();
   }
 
   // Execute chess move with GSAP 3D piece animation
@@ -691,13 +842,17 @@ export class Chess3DScene {
     try {
       moveResult = this.chess.move({ from, to, promotion: promo });
     } catch {
+      this.clearSelection();
       return;
     }
 
-    if (!moveResult) return;
+    if (!moveResult) {
+      this.clearSelection();
+      return;
+    }
 
     this.isAnimating = true;
-    this.clearSelection();
+    this.clearSelection(true);
 
     const pieceMesh = this.pieceMeshes.get(pieceData.id);
     const targetWorldPos = algebraToWorld(to);
@@ -708,6 +863,17 @@ export class Chess3DScene {
     }
 
     const isCapture = !!moveResult.captured;
+    let capturedSquare = to;
+    if (moveResult.flags.includes('e')) {
+      capturedSquare = `${to[0]}${from[1]}`;
+    }
+    const capturedPieceData = isCapture ? this.pieceDataMap.get(capturedSquare) : undefined;
+
+    // Immediately sync 3D scene pieceDataMap with chess.js engine state
+    this.pieceDataMap.delete(from);
+    pieceData.square = to;
+    pieceMesh.userData.square = to;
+    this.pieceDataMap.set(to, pieceData);
 
     // Handle Castling Rook 3D Movement
     if (moveResult.flags.includes('k') || moveResult.flags.includes('q')) {
@@ -730,7 +896,7 @@ export class Chess3DScene {
             x: rookTargetPos.x,
             z: rookTargetPos.z,
             duration: 0.45,
-            delay: 0.1,
+            delay: 0.05,
             ease: 'power2.inOut',
           });
           rookData.square = rookTo;
@@ -742,65 +908,58 @@ export class Chess3DScene {
     }
 
     // Handle Captured Piece Animation
-    if (isCapture) {
+    if (isCapture && capturedPieceData) {
       triggerHaptic('capture');
-      let capturedSquare = to;
-      if (moveResult.flags.includes('e')) {
-        capturedSquare = `${to[0]}${from[1]}`;
-      }
+      const capturedMesh = this.pieceMeshes.get(capturedPieceData.id);
+      if (capturedMesh) {
+        soundFx.playClack();
+        this.capturedMeshes.push(capturedMesh);
 
-      const capturedPieceData = this.pieceDataMap.get(capturedSquare);
-      if (capturedPieceData) {
-        const capturedMesh = this.pieceMeshes.get(capturedPieceData.id);
-        if (capturedMesh) {
-          soundFx.playClack();
+        // Spawn particle burst effect at capture square
+        const capPos = algebraToWorld(capturedSquare);
+        this.triggerCaptureParticles(capPos, capturedPieceData.color);
 
-          // Spawn particle burst effect at capture square
-          const capPos = algebraToWorld(capturedSquare);
-          this.triggerCaptureParticles(capPos, capturedPieceData.color);
+        capturedMesh.userData = {}; // clear square and tile tracking so tray pieces don't block raycasting
 
-          capturedMesh.userData = {}; // clear square and tile tracking so tray pieces don't block raycasting
+        const trayX = capturedPieceData.color === 'w' ? -5.2 : 5.2;
+        const trayIndex =
+          capturedPieceData.color === 'w' ? this.capturedTrayWhiteIndex++ : this.capturedTrayBlackIndex++;
+        const trayZ = -3.5 + (trayIndex % 8) * 0.9;
 
-          const trayX = capturedPieceData.color === 'w' ? -5.2 : 5.2;
-          const trayIndex =
-            capturedPieceData.color === 'w' ? this.capturedTrayWhiteIndex++ : this.capturedTrayBlackIndex++;
-          const trayZ = -3.5 + (trayIndex % 8) * 0.9;
+        gsap.timeline()
+          .to(capturedMesh.scale, {
+            x: 0.3,
+            y: 0.3,
+            z: 0.3,
+            duration: 0.2,
+            ease: 'power2.in',
+          })
+          .to(capturedMesh.position, {
+            y: 1.4,
+            duration: 0.2,
+            ease: 'power2.out',
+          }, 0)
+          .to(capturedMesh.position, {
+            x: trayX,
+            z: trayZ,
+            y: 0.1,
+            duration: 0.45,
+            ease: 'power2.inOut',
+          })
+          .to(capturedMesh.scale, {
+            x: 1,
+            y: 1,
+            z: 1,
+            duration: 0.3,
+            ease: 'back.out(1.4)',
+          }, '-=0.25')
+          .to(capturedMesh.rotation, {
+            z: Math.PI / 2,
+            duration: 0.3,
+          }, '<');
 
-          gsap.timeline()
-            .to(capturedMesh.scale, {
-              x: 0.3,
-              y: 0.3,
-              z: 0.3,
-              duration: 0.2,
-              ease: 'power2.in',
-            })
-            .to(capturedMesh.position, {
-              y: 1.4,
-              duration: 0.2,
-              ease: 'power2.out',
-            }, 0)
-            .to(capturedMesh.position, {
-              x: trayX,
-              z: trayZ,
-              y: 0.1,
-              duration: 0.45,
-              ease: 'power2.inOut',
-            })
-            .to(capturedMesh.scale, {
-              x: 1,
-              y: 1,
-              z: 1,
-              duration: 0.3,
-              ease: 'back.out(1.4)',
-            }, '-=0.25')
-            .to(capturedMesh.rotation, {
-              z: Math.PI / 2,
-              duration: 0.3,
-            }, '<');
-
-          this.pieceMeshes.delete(capturedPieceData.id);
-          this.pieceDataMap.delete(capturedSquare);
-        }
+        this.pieceMeshes.delete(capturedPieceData.id);
+        this.pieceDataMap.delete(capturedSquare);
       }
     } else {
       triggerHaptic('move');
@@ -815,12 +974,10 @@ export class Chess3DScene {
     const moveTimeline = gsap.timeline({
       onComplete: () => {
         try {
-          pieceData.square = to;
           if (pieceMesh) {
-            pieceMesh.userData.square = to;
+            // Lock position explicitly to target world grid coordinates after glide completes
+            pieceMesh.position.set(targetWorldPos.x, 0, targetWorldPos.z);
           }
-          this.pieceDataMap.delete(from);
-          this.pieceDataMap.set(to, pieceData);
 
           if (moveResult.promotion) {
             this.scene.remove(pieceMesh);
@@ -828,6 +985,15 @@ export class Chess3DScene {
             this.spawnPieceMesh(pieceData.id, moveResult.promotion as PieceType, pieceData.color, to);
           }
 
+          // Explicit 'sync-check' diagnostic comparing chess.js board with 3D scene piece list
+          this.performSyncCheckDiagnostic();
+
+          // Notify UI & engine state subscriber
+          if (this.onStateChangeCallback) {
+            this.onStateChangeCallback();
+          }
+
+          // Trigger move event record
           if (this.onMoveCallback) {
             this.onMoveCallback({
               san: moveResult.san,
@@ -841,19 +1007,17 @@ export class Chess3DScene {
             });
           }
 
+          this.updateDebugOverlay();
+
           if (this.chess.inCheck()) {
             soundFx.playChime();
             triggerHaptic('check');
+            this.cameraController.animateCheckPulse();
           }
 
           if (this.chess.isGameOver()) {
             soundFx.playVictory();
-            gsap.to(this.camera.position, {
-              y: 6.0,
-              z: 7.0,
-              duration: 1.5,
-              ease: 'power2.out',
-            });
+            this.cameraController.animateVictoryView();
           } else {
             // Camera behavior according to mode
             if (this.currentGameMode === 'pvp') {
@@ -863,10 +1027,6 @@ export class Chess3DScene {
               // AI or Online: Camera stays fixed on player side
               this.cameraController.recenterAfterMove();
             }
-          }
-
-          if (this.onStateChangeCallback) {
-            this.onStateChangeCallback();
           }
         } catch (err) {
           console.error('Error in move completion:', err);
@@ -992,6 +1152,10 @@ export class Chess3DScene {
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
     if (this.touchController) this.touchController.dispose();
+    if (this.debugOverlayEl && this.debugOverlayEl.parentNode) {
+      this.debugOverlayEl.parentNode.removeChild(this.debugOverlayEl);
+      this.debugOverlayEl = null;
+    }
     this.renderer.dispose();
   }
 }

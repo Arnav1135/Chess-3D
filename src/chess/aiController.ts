@@ -90,7 +90,8 @@ export async function computeAIMove(
   chessInstance: Chess,
   difficulty: AIDifficulty
 ): Promise<{ from: string; to: string; promotion?: string } | null> {
-  const moves = chessInstance.moves({ verbose: true });
+  const chess = new Chess(chessInstance.fen());
+  const moves = chess.moves({ verbose: true });
   if (moves.length === 0) return null;
 
   // Easy: Mostly random, avoiding immediate queen blunders
@@ -103,9 +104,9 @@ export async function computeAIMove(
     }
   }
 
-  // Medium: Depth 2 minimax
+  // Medium: Depth 2 minimax, Hard: Depth 3
   const depth = difficulty === 'hard' ? 3 : 2;
-  const isBlack = chessInstance.turn() === 'b';
+  const isBlack = chess.turn() === 'b';
 
   let bestMove = moves[0];
   let bestScore = isBlack ? -Infinity : Infinity;
@@ -114,9 +115,9 @@ export async function computeAIMove(
   await new Promise(res => setTimeout(res, 10));
 
   for (const move of moves) {
-    chessInstance.move(move);
-    const score = minimax(chessInstance, depth - 1, -Infinity, Infinity, !isBlack);
-    chessInstance.undo();
+    chess.move(move);
+    const score = minimax(chess, depth - 1, -Infinity, Infinity, !isBlack);
+    chess.undo();
 
     if (isBlack) {
       if (score > bestScore) {

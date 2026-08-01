@@ -429,8 +429,49 @@ export const UIOverlay: React.FC<UIOverlayProps> = ({
         </div>
       )}
 
-      {/* FLOATING QUICK DOCK ON LEFT EDGE (REFERENCE IMAGE DESIGN) */}
-      <div className="pointer-events-auto fixed left-3 bottom-16 sm:bottom-8 z-30 flex flex-col items-center gap-2">
+      {/* MOBILE COMPACT FLOATING DOCK (BELOW TOP HEADER - NON OBSTRUCTIVE) */}
+      <div className="pointer-events-auto fixed top-[108px] left-2.5 z-30 flex sm:hidden items-center gap-1.5 rounded-2xl border border-white/20 bg-slate-900/90 p-1.5 shadow-xl backdrop-blur-md">
+        <button
+          onClick={onUndoMove}
+          className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-800 text-amber-300 active:scale-95 transition"
+          title="Undo Last Move"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+        </button>
+
+        {onResetCamera && (
+          <button
+            onClick={onResetCamera}
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-800 text-amber-400 active:scale-95 transition"
+            title="Reset Camera View to 45°"
+          >
+            <Repeat className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        {onRotateCameraLeft && (
+          <button
+            onClick={onRotateCameraLeft}
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-800 text-slate-200 active:scale-95 transition"
+            title="Rotate Left"
+          >
+            <span className="text-xs font-bold">↶</span>
+          </button>
+        )}
+
+        {onRotateCameraRight && (
+          <button
+            onClick={onRotateCameraRight}
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-800 text-slate-200 active:scale-95 transition"
+            title="Rotate Right"
+          >
+            <span className="text-xs font-bold">↷</span>
+          </button>
+        )}
+      </div>
+
+      {/* TABLET FLOATING QUICK DOCK ON LEFT EDGE (HIDDEN ON DESKTOP WHERE SIDEBAR IS VISIBLE) */}
+      <div className="pointer-events-auto fixed left-3 bottom-8 z-30 hidden sm:flex md:hidden flex-col items-center gap-2">
         <button
           onClick={onUndoMove}
           className="flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-full border border-white/20 bg-slate-900/90 text-amber-300 shadow-xl backdrop-blur-md hover:bg-slate-800 hover:scale-105 active:scale-95 transition"
@@ -746,7 +787,7 @@ export const UIOverlay: React.FC<UIOverlayProps> = ({
       {/* MODE SELECTION MODAL (3 FULLY FUNCTIONAL MODES) */}
       {showModeModal && (
         <div ref={modeModalBackdropRef} className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-lg p-4">
-          <div ref={modeModalBoxRef} className="rounded-3xl border border-amber-500/30 bg-slate-900 p-6 shadow-2xl max-w-lg w-full flex flex-col gap-5 text-slate-100">
+          <div ref={modeModalBoxRef} className="rounded-3xl border border-amber-500/30 bg-slate-900 p-4 sm:p-6 shadow-2xl max-w-lg w-[92vw] max-h-[88vh] overflow-y-auto flex flex-col gap-4 sm:gap-5 text-slate-100">
             <div className="flex items-center justify-between border-b border-white/10 pb-4">
               <div>
                 <h2 className="text-xl font-black text-white flex items-center gap-2">
