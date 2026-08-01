@@ -1,0 +1,6 @@
+{
+  "name": "3D Chess",
+  "description": "Hyper-realistic 3D chess game built with Three.js, WebGL, GSAP, and chess.js rules engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
